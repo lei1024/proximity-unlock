@@ -2,6 +2,9 @@
 
 Phone-proximity auto-unlock for macOS.
 
+**[⬇️ 下载最新版本 (Releases)](https://github.com/lei1024/proximity-unlock/releases/latest)** — 不需要编译，直接下载就能用：
+`ProximityUnlock.app.zip`（Mac 端）和 `ProximityBeacon.apk`（Android 端）。
+
 你的手机靠近 Mac 时，Mac 自动唤醒锁屏并输入密码解锁；手机离开后可以（可选）自动锁屏。
 
 解决的实际问题：**MacBook 合盖外接显示器 + 外接键盘**时用不了 Touch ID，每次解锁都要手动输密码。
