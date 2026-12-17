@@ -13,7 +13,9 @@ import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +32,14 @@ class BeaconService : Service() {
         const val CHANNEL_ID = "beacon"
         const val NOTIFY_ID = 1
         const val ACTION_STOP = "io.github.lei1024.proximitybeacon.STOP"
+
+        /**
+         * Manufacturer data：厂商 ID 用 0xFFFF（Bluetooth SIG 预留的测试用值），
+         * 后跟 1 字节电量百分比（0~100；读不到时 0xFF）。
+         * Mac 端从 CBAdvertisementDataManufacturerDataKey 里取后两字节。
+         */
+        const val MANUFACTURER_ID = 0xFFFF
+
         @Volatile
         var active: Boolean = false
             private set
@@ -37,12 +47,26 @@ class BeaconService : Service() {
         /** 用户是否开着「发送信号」（跨进程/重启都记在 SharedPreferences） */
         fun enabledInPrefs(context: Context): Boolean =
             context.getSharedPreferences("beacon", Context.MODE_PRIVATE).getBoolean("enabled", false)
+
+        /** 当前电量百分比（0~100），读不到返回 0xFF */
+        fun batteryPercent(context: Context): Int {
+            return try {
+                val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    ?: return 0xFF
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level < 0 || scale <= 0) 0xFF else (level * 100 / scale).coerceIn(0, 100)
+            } catch (_: Throwable) {
+                0xFF
+            }
+        }
     }
 
     private var advertiser: BluetoothLeAdvertiser? = null
     private var running = false
     private var callback: AdvertiseCallback? = null
     private var watchdog: Handler? = null
+    private var advertisedBattery: Int = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,7 +102,7 @@ class BeaconService : Service() {
         super.onDestroy()
     }
 
-    /** 每 30 秒检查一次，如果广播掉线就重新拉起来 */
+    /** 每 30 秒检查一次：广播掉线就重新拉起来；电量变了就重启广播让新电量生效 */
     private fun startWatchdog() {
         if (watchdog != null) return
         val h = Handler(Looper.getMainLooper())
@@ -88,6 +112,13 @@ class BeaconService : Service() {
                 if (!running) {
                     Log.i(TAG, "广播未在运行，尝试重启")
                     attemptStart()
+                } else {
+                    val pct = batteryPercent(this@BeaconService)
+                    if (pct != advertisedBattery) {
+                        Log.i(TAG, "电量变化: $advertisedBattery -> $pct，重启广播")
+                        stopBroadcast()
+                        attemptStart()
+                    }
                 }
                 h.postDelayed(this, 30_000)
             }
@@ -150,8 +181,14 @@ class BeaconService : Service() {
             .setTimeout(0)
             .build()
 
+        val battery = batteryPercent(this)
+        advertisedBattery = battery
         val data = AdvertiseData.Builder()
             .addServiceUuid(ParcelUuid(UUID.fromString(SERVICE_UUID)))
+            .addManufacturerData(
+                MANUFACTURER_ID,
+                byteArrayOf(battery.toByte())
+            )
             .setIncludeDeviceName(false)
             .build()
 

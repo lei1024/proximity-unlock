@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
     private var medianRSSI: Int?
     private var near = false
     private var scanRestartTimer: Timer?
+    private var phoneBattery: Int = -1   // -1 = 未知
+    private var rssiHistory: [(rssi: Int, time: TimeInterval)] = []   // 近 60 秒，给菜单里的曲线用
 
     // MARK: - 状态
     private var locked: Bool = false
@@ -50,10 +52,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
     }
     private var autoLockOnAway: Bool { prefs.bool(forKey: "autoLockOnAway") }
 
+    /// 手机离开多久后自动锁屏（秒）；0 = 关闭
+    private var autoLockDelay: Int {
+        if prefs.object(forKey: "autoLockDelay") == nil { return 25 }
+        return prefs.integer(forKey: "autoLockDelay")
+    }
+    private let autoLockDelayOptions = [10, 15, 25, 45, 60]
+
+    /// 解锁成功后要运行的 Shortcut 名字（空 = 不运行）
+    private var onUnlockShortcut: String { prefs.string(forKey: "onUnlockShortcut") ?? "" }
+
     // MARK: - 启动
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.write("=== ProximityUnlock 启动 (v1.0) ===")
-        prefs.register(defaults: ["unlockRSSI": -60, "autoLockOnAway": false])
+        prefs.register(defaults: ["unlockRSSI": -60, "autoLockOnAway": false, "autoLockDelay": 25])
 
         menu.delegate = self
         menu.autoenablesItems = false
@@ -119,6 +131,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
         lastSeenAt = now
         samples.append((rssi, now))
         if samples.count > 40 { samples.removeFirst(samples.count - 40) }
+        rssiHistory.append((rssi, now))
+        if rssiHistory.count > 400 { rssiHistory.removeFirst(rssiHistory.count - 400) }
+
+        // 手机在 manufacturer data 里塞了 1 字节电量（见 Android BeaconService）
+        if let mf = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+           mf.count >= 3 {
+            // 前 2 字节是 manufacturer id（小端 0xFFFF），第 3 字节是电量百分比
+            let pct = Int(mf[mf.startIndex + 2])
+            if pct <= 100 {
+                if phoneBattery != pct { phoneBattery = pct }
+            } else if phoneBattery != -1 {
+                phoneBattery = -1
+            }
+        }
     }
 
     // MARK: - 系统通知
@@ -198,7 +224,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
             }
             if lockedSince == 0 { lockedSince = now }
             // 可选：离开自动锁屏
-            if autoLockOnAway && !near && lastSeenAt > 0 && now - lastSeenAt > 25 && now - unlockedAt > 30 {
+            let lockDelay = Double(autoLockDelay)
+            if autoLockOnAway && lockDelay > 0 && !near && lastSeenAt > 0
+                && now - lastSeenAt > lockDelay && now - unlockedAt > 30 {
                 performLock()
             }
             return
@@ -307,10 +335,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
                 Log.write("屏幕已锁定")
             } else {
                 unlockedAt = now
-                if phase == .submitted { consecutiveFailures = 0 }
+                let autoUnlocked = (phase == .submitted)
+                if autoUnlocked { consecutiveFailures = 0 }
                 Log.write("屏幕已解锁")
+                if autoUnlocked { runUnlockShortcut() }
             }
         }
+    }
+
+    /// 解锁成功后运行用户配置的 Shortcut（`shortcuts run <名字>`）
+    private func runUnlockShortcut() {
+        let name = onUnlockShortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        p.arguments = ["run", name]
+        do {
+            try p.run()
+            Log.write("已运行解锁后 Shortcut: \(name)")
+        } catch {
+            Log.write("运行 Shortcut 失败: \(error.localizedDescription)")
+        }
+    }
+
+    /// 列出本机所有 Shortcut 名字（给菜单用，带 10 秒缓存）
+    private static var shortcutCache: (names: [String], at: TimeInterval)? = nil
+    private func availableShortcuts() -> [String] {
+        let now = Date().timeIntervalSince1970
+        if let c = AppDelegate.shortcutCache, now - c.at < 10 { return c.names }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        p.arguments = ["list"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = Pipe()
+        var names: [String] = []
+        do {
+            try p.run()
+            p.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            if let out = String(data: data, encoding: .utf8) {
+                names = out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+        } catch {
+            names = []
+        }
+        AppDelegate.shortcutCache = (names, now)
+        return names
+    }
+
+    @objc private func setAutoLockDelay(_ sender: NSMenuItem) {
+        let v = sender.tag
+        if v <= 0 {
+            prefs.set(false, forKey: "autoLockOnAway")
+        } else {
+            prefs.set(v, forKey: "autoLockDelay")
+            prefs.set(true, forKey: "autoLockOnAway")
+        }
+        Log.write("离开自动锁屏: \(v <= 0 ? "关闭" : "\(v) 秒")")
+    }
+
+    /// 一键标定：把当前中位 RSSI 设为解锁阈值
+    @objc private func calibrateThreshold() {
+        guard let m = medianRSSI else {
+            let a = NSAlert()
+            a.messageText = "当前没有手机信号"
+            a.informativeText = "请确认手机在广播信号，然后再点一次「以当前信号为准」。"
+            a.runModal()
+            return
+        }
+        prefs.set(m, forKey: "unlockRSSI")
+        Log.write("标定阈值: \(m) dBm（来自当前中位 RSSI）")
+    }
+
+    @objc private func setUnlockShortcut(_ sender: NSMenuItem) {
+        let name = sender.representedObject as? String ?? ""
+        prefs.set(name, forKey: "onUnlockShortcut")
+        Log.write(name.isEmpty ? "已关闭解锁后 Shortcut" : "解锁后运行 Shortcut: \(name)")
     }
 
     private func wakeDisplay() {
@@ -435,9 +536,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
         st.isEnabled = false
         menu.addItem(st)
 
+        // 手机电量（来自 BLE manufacturer data）
+        if phoneBattery >= 0 {
+            let batItem = NSMenuItem(title: "手机电量: \(phoneBattery)%", action: nil, keyEquivalent: "")
+            batItem.isEnabled = false
+            menu.addItem(batItem)
+        }
+
         let lockItem = NSMenuItem(title: locked ? "屏幕: 已锁定" : "屏幕: 未锁定", action: nil, keyEquivalent: "")
         lockItem.isEnabled = false
         menu.addItem(lockItem)
+
+        // 近 60 秒 RSSI 曲线
+        let chartItem = NSMenuItem()
+        let chart = RSSISparklineView(frame: NSRect(x: 0, y: 0, width: 260, height: 56))
+        chart.points = rssiHistory
+        chart.nowTime = Date().timeIntervalSince1970
+        chart.threshold = unlockRSSI
+        chartItem.view = chart
+        menu.addItem(chartItem)
+        menu.addItem(.separator())
 
         let permAX = AXIsProcessTrusted()
         let permPost = CGPreflightPostEventAccess()
@@ -463,10 +581,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
             it.state = (v == unlockRSSI) ? .on : .off
             threshMenu.addItem(it)
         }
+        threshMenu.addItem(.separator())
+        let calib = NSMenuItem(
+            title: medianRSSI.map { "以当前信号为准（\($0) dBm）" } ?? "以当前信号为准（无信号）",
+            action: #selector(calibrateThreshold), keyEquivalent: "")
+        calib.target = self
+        threshMenu.addItem(calib)
+        threshMenu.addItem(.separator())
         let off = NSMenuItem(title: "关闭自动解锁", action: #selector(disableUnlock), keyEquivalent: "")
         off.target = self
         off.state = (unlockRSSI <= -100) ? .on : .off
-        threshMenu.addItem(.separator())
         threshMenu.addItem(off)
         threshItem.submenu = threshMenu
         menu.addItem(threshItem)
@@ -477,10 +601,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
         pauseItem.state = pauseAutoUnlock ? .on : .off
         menu.addItem(pauseItem)
 
-        let autoLockItem = NSMenuItem(title: "手机离开 25 秒后自动锁屏", action: #selector(toggleAutoLock), keyEquivalent: "")
-        autoLockItem.target = self
-        autoLockItem.state = autoLockOnAway ? .on : .off
+        // 离开自动锁屏——可调延迟
+        let autoLockItem = NSMenuItem(
+            title: autoLockOnAway ? "手机离开 \(autoLockDelay) 秒后自动锁屏" : "手机离开后自动锁屏",
+            action: nil, keyEquivalent: "")
+        let autoLockMenu = NSMenu()
+        for v in autoLockDelayOptions {
+            let it = NSMenuItem(title: "\(v) 秒", action: #selector(setAutoLockDelay(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = v
+            it.state = (autoLockOnAway && v == autoLockDelay) ? .on : .off
+            autoLockMenu.addItem(it)
+        }
+        autoLockMenu.addItem(.separator())
+        let autoLockOff = NSMenuItem(title: "关闭", action: #selector(setAutoLockDelay(_:)), keyEquivalent: "")
+        autoLockOff.target = self
+        autoLockOff.tag = 0
+        autoLockOff.state = autoLockOnAway ? .off : .on
+        autoLockMenu.addItem(autoLockOff)
+        autoLockItem.submenu = autoLockMenu
         menu.addItem(autoLockItem)
+
+        // 解锁后运行 Shortcut
+        let scItem = NSMenuItem(title: "解锁后运行 Shortcut", action: nil, keyEquivalent: "")
+        let scMenu = NSMenu()
+        let scNone = NSMenuItem(title: "不运行", action: #selector(setUnlockShortcut(_:)), keyEquivalent: "")
+        scNone.target = self
+        scNone.representedObject = ""
+        scNone.state = onUnlockShortcut.isEmpty ? .on : .off
+        scMenu.addItem(scNone)
+        let names = availableShortcuts()
+        if !names.isEmpty { scMenu.addItem(.separator()) }
+        for name in names {
+            let it = NSMenuItem(title: name, action: #selector(setUnlockShortcut(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = name
+            it.state = (name == onUnlockShortcut) ? .on : .off
+            scMenu.addItem(it)
+        }
+        scItem.submenu = scMenu
+        menu.addItem(scItem)
+
+        if consecutiveFailures > 0 {
+            let failItem = NSMenuItem(title: "连续解锁失败: \(consecutiveFailures) 次", action: nil, keyEquivalent: "")
+            failItem.isEnabled = false
+            menu.addItem(failItem)
+        }
 
         if consecutiveFailures > 0 {
             let failItem = NSMenuItem(title: "连续解锁失败: \(consecutiveFailures) 次", action: nil, keyEquivalent: "")
@@ -522,10 +688,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
     @objc private func togglePause() {
         pauseAutoUnlock.toggle()
         Log.write(pauseAutoUnlock ? "已暂停自动解锁" : "已恢复自动解锁")
-    }
-
-    @objc private func toggleAutoLock() {
-        prefs.set(!autoLockOnAway, forKey: "autoLockOnAway")
     }
 
     @objc private func toggleLaunchAtLogin() {

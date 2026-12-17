@@ -73,5 +73,17 @@
         <receiver
             android:name=".ReviveReceiver"
             android:exported="false" />
+
+        <!-- 快捷设置磁贴：下拉控制中心一键开/关 -->
+        <service
+            android:name=".BeaconTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_beacon"
+            android:label="靠近解锁"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
