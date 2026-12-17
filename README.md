@@ -140,6 +140,7 @@ Android 端：下拉控制中心里有 **「靠近解锁」快捷设置磁贴**�
   改编自这两个 PR 的 macOS 27 适配实现
 - [Shizuku](https://github.com/RikkaApps/Shizuku-API)（MIT）—— Android 端可选的 shell 保活
 - Google Flow（图标）、Material Design 3（Android 界面）
+- 感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台
 
 ## License
 
