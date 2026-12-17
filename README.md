@@ -44,6 +44,10 @@ ProximityBeacon 前台服务                        ProximityUnlock（菜单栏�
 
 ## 构建
 
+> 不需要本地构建：每次 push 到 `main` 或打 `v*` tag，GitHub Actions 会自动构建并把产物挂到
+> [Releases](https://github.com/lei1024/proximity-unlock/releases)（`.github/workflows/build.yml`）。
+
+
 ### Mac 端
 
 需要 macOS 13+、Command Line Tools（`swiftc`）。
