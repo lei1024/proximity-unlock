@@ -37,11 +37,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
     private var pauseAutoUnlock = false
     private var consecutiveFailures = 0
 
-    private enum Phase { case idle, waking, waitingForTarget, submitted }
+    private enum Phase { case idle, waking, waitingForTarget, fetchingPassword, submitted }
     private var phase: Phase = .idle
     private var phaseStart: TimeInterval = 0
     private var submittedAt: TimeInterval = 0
     private var cooldownUntil: TimeInterval = 0
+
+    // 钥匙串读取放在后台线程：万一钥匙串在等授权弹窗，SecItemCopyMatching 会卡住，
+    // 不能让它卡死主线程的 tick 定时器。
+    private var passwordRequestSeq = 0
+    private var passwordResult: (seq: Int, password: String?)? = nil
 
     private var tickTimer: Timer?
     private var lastStatusLog = ""
@@ -279,7 +284,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
                 cooldownUntil = now + 15
                 return
             }
-            guard let password = fetchPassword() else {
+            // 钥匙串读取放后台线程：万一钥匙串在等授权弹窗，SecItemCopyMatching 会阻塞
+            // 很久，不能让它卡死主线程的 tick 定时器。
+            beginPasswordRead()
+            phase = .fetchingPassword
+            phaseStart = now
+        } else if phase == .fetchingPassword {
+            // 等后台读钥匙串；最多等 20 秒（比如系统正在弹钥匙串授权框）
+            if now - phaseStart > 20.0 {
+                Log.write("读取钥匙串超时（可能在等待钥匙串授权弹窗）")
+                phase = .idle
+                cooldownUntil = now + 5
+                return
+            }
+            guard let res = passwordResult, res.seq == passwordRequestSeq else { return }
+            passwordResult = nil
+            guard ScreenLockState.current() == true else { phase = .idle; return }
+            guard let target = SystemUnlockTarget.frontmost(allowPlatformSSO: true) else {
+                Log.write("登录窗口已不在前台，取消本次输入")
+                phase = .idle
+                return
+            }
+            guard let password = res.password else {
                 Log.write("读取钥匙串中的密码失败（未设置或访问被拒）")
                 phase = .idle
                 cooldownUntil = now + 15
@@ -493,6 +519,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CBCentralManagerDelega
             return nil
         }
         return pw
+    }
+
+    /// 后台线程读钥匙串，结果放进 passwordResult 由 tick() 的 .fetchingPassword 阶段取走。
+    /// SecItemCopyMatching 在钥匙串等授权时可能一卡就是几十秒，绝不能放在主线程。
+    private func beginPasswordRead() {
+        passwordRequestSeq += 1
+        let seq = passwordRequestSeq
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let pw = self.fetchPassword()
+            DispatchQueue.main.async {
+                self.passwordResult = (seq, pw)
+            }
+        }
     }
 
     @objc private func askPassword() {
