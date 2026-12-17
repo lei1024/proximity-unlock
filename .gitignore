@@ -1,0 +1,16 @@
+# build outputs
+build/
+.gradle/
+.kotlin/
+*.app/
+!Sources/
+
+# local machine paths
+local.properties
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+*.iml

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_ok">#16A34A</color>
+    <color name="status_bad">#E5484D</color>
+    <color name="status_muted">#9CA3AF</color>
+</resources>
