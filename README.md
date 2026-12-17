@@ -139,6 +139,7 @@ Android 端：下拉控制中心里有 **「靠近解锁」快捷设置磁贴**�
   `ScreenLockState.swift` / `SystemUnlockTarget.swift` / `UnlockKeyboard.swift`
   改编自这两个 PR 的 macOS 27 适配实现
 - [Shizuku](https://github.com/RikkaApps/Shizuku-API)（MIT）—— Android 端可选的 shell 保活
+- [Shizuku-Next](https://github.com/rushiranpise/Shizuku-Next)（MIT）—— Android 17 上能正常启动 server 的 Shizuku 分支（官方 13.6.0 在 Android 17 起不来）
 - Google Flow（图标）、Material Design 3（Android 界面）
 - 感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台
 
