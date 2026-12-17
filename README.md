@@ -133,3 +133,5 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 ## License
 
 MIT — 见 [LICENSE](LICENSE)
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
